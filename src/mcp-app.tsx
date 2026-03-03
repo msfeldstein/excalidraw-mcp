@@ -1,5 +1,5 @@
 import { useApp } from "@modelcontextprotocol/ext-apps/react";
-import type { App } from "@modelcontextprotocol/ext-apps";
+import type { App, McpUiDisplayMode, McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import {  Excalidraw, exportToSvg, convertToExcalidrawElements, restore, CaptureUpdateAction, FONT_FAMILY, serializeAsJSON, MainMenu } from "@excalidraw/excalidraw";
 import morphdom from "morphdom";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -40,6 +40,46 @@ interface ViewportRect {
   y: number;
   width: number;
   height: number;
+}
+
+function asHostContext(ctx: unknown): McpUiHostContext | null {
+  if (!ctx || typeof ctx !== "object") return null;
+  return ctx as McpUiHostContext;
+}
+
+function getDisplayMode(mode: unknown): Extract<McpUiDisplayMode, "inline" | "fullscreen"> | null {
+  if (mode === "inline" || mode === "fullscreen") return mode;
+  return null;
+}
+
+function readFullscreenSupport(ctx: McpUiHostContext | null | undefined): boolean | null {
+  if (!ctx) return null;
+
+  const modeLists = [
+    ctx.availableDisplayModes,
+    ctx["supportedDisplayModes"],
+    ctx["displayModes"],
+    (ctx["capabilities"] as Record<string, unknown> | undefined)?.["displayModes"],
+    (ctx["capabilities"] as Record<string, unknown> | undefined)?.["supportedDisplayModes"],
+  ];
+
+  for (const list of modeLists) {
+    if (Array.isArray(list)) return list.includes("fullscreen");
+  }
+
+  const legacySupportsFullscreen = ctx["supportsFullscreen"];
+  if (typeof legacySupportsFullscreen === "boolean") return legacySupportsFullscreen;
+  const legacyCapabilitiesFullscreen = (ctx["capabilities"] as Record<string, unknown> | undefined)?.["fullscreen"];
+  if (typeof legacyCapabilitiesFullscreen === "boolean") return legacyCapabilitiesFullscreen;
+  return null;
+}
+
+function readContainerHeight(ctx: McpUiHostContext | null | undefined): number | null {
+  if (!ctx?.containerDimensions) return null;
+  const dims = ctx.containerDimensions as Record<string, unknown>;
+  const height = dims["height"];
+  if (typeof height === "number") return height;
+  return null;
 }
 
 /** Convert raw shorthand elements → Excalidraw format (labels → bound text, font fix).
@@ -662,13 +702,14 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
   const [editorReady, setEditorReady] = useState(false);
   const [excalidrawApi, setExcalidrawApi] = useState<any>(null);
   const [editorSettled, setEditorSettled] = useState(false);
+  const [supportsFullscreen, setSupportsFullscreen] = useState(true);
   const appRef = useRef<App | null>(null);
   const svgViewportRef = useRef<ViewportRect | null>(null);
   const elementsRef = useRef<any[]>([]);
   const checkpointIdRef = useRef<string | null>(null);
 
   const toggleFullscreen = useCallback(async () => {
-    if (!appRef.current) return;
+    if (!appRef.current || !supportsFullscreen) return;
     const newMode = displayMode === "fullscreen" ? "inline" : "fullscreen";
     fsLog(`toggle: ${displayMode}→${newMode}`);
     // Sync edited elements before leaving fullscreen
@@ -685,8 +726,9 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
       setDisplayMode(result.mode as "inline" | "fullscreen");
     } catch (err) {
       fsLog(`requestDisplayMode FAILED: ${err}`);
+      setSupportsFullscreen(false);
     }
-  }, [displayMode, elements.length, inputIsFinal]);
+  }, [displayMode, supportsFullscreen, elements.length, inputIsFinal]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -774,24 +816,32 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
     _logFn = (msg) => { try { app.sendLog({ level: "info", logger: "FS", data: msg }); } catch {} };
 
     // Capture initial container dimensions
-    const initDims = app.getHostContext()?.containerDimensions as any;
-    if (initDims?.height) setContainerHeight(initDims.height);
+    const initialCtx = asHostContext(app.getHostContext());
+    const initHeight = readContainerHeight(initialCtx);
+    if (initHeight !== null) setContainerHeight(initHeight);
+    const initFullscreenSupport = readFullscreenSupport(initialCtx);
+    if (initFullscreenSupport !== null) setSupportsFullscreen(initFullscreenSupport);
 
-    app.onhostcontextchanged = (ctx: any) => {
-      if (ctx.containerDimensions?.height) {
-        setContainerHeight(ctx.containerDimensions.height);
+    app.onhostcontextchanged = (ctx: unknown) => {
+      const hostCtx = asHostContext(ctx);
+      const nextHeight = readContainerHeight(hostCtx);
+      if (nextHeight !== null) {
+        setContainerHeight(nextHeight);
       }
-      if (ctx.displayMode) {
-        fsLog(`hostContextChanged: displayMode=${ctx.displayMode}`);
+      const support = readFullscreenSupport(hostCtx);
+      if (support !== null) setSupportsFullscreen(support);
+      const mode = getDisplayMode(hostCtx?.displayMode);
+      if (mode) {
+        fsLog(`hostContextChanged: displayMode=${mode}`);
         // Sync edited elements when host exits fullscreen
-        if (ctx.displayMode === "inline") {
+        if (mode === "inline") {
           const edited = getLatestEditedElements();
           if (edited) {
             setElements(edited);
             setUserEdits(edited);
           }
         }
-        setDisplayMode(ctx.displayMode as "inline" | "fullscreen");
+        setDisplayMode(mode);
       }
     };
 
@@ -842,14 +892,16 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
                 }}
               />
 
-          <button
-            className="app-button"
-            onClick={toggleFullscreen}
-            title="Enter fullscreen"
-          >
-            <span>Edit</span>
-            <ExpandIcon />
-          </button>
+          {supportsFullscreen && (
+            <button
+              className="app-button"
+              onClick={toggleFullscreen}
+              title="Enter fullscreen"
+            >
+              <span>Edit</span>
+              <ExpandIcon />
+            </button>
+          )}
         </div>
       )}
       {/* Editor: mount hidden when ready, reveal after viewport is set */}
