@@ -1,3 +1,4 @@
+// Sample comment
 import { PENCIL_STROKE_SOFT } from "./sounds";
 
 /**

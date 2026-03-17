@@ -1,3 +1,4 @@
+// Sample comment
 /**
  * Entry point for running the MCP server.
  * Run with: npx @mcp-demos/excalidraw-server
